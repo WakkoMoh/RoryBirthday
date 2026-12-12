@@ -712,6 +712,11 @@ h1 .char:hover { translate: 0 -0.14em; }
 .lowq .orb, .lowq .halo::before, .lowq .gift-rays { animation: none; }
 .lowq .bg-star { animation: none; opacity: 0.6; }
 .lowq .music-wrap::before { animation: none; }
+@media (hover: none), (max-width: 600px) {
+  .orb-4, .orb-5 { display: none; }
+  .tilt { will-change: auto; }
+  .bunny-body { animation: none; }
+}
 
 @media (max-width: 520px) {
   .glass-card { border-radius: 26px; padding: 2rem 1.1rem 2.2rem; }
@@ -1215,17 +1220,27 @@ h1 .char:hover { translate: 0 -0.14em; }
     var AC = window.AudioContext || window.webkitAudioContext;
     var ctx = null, master = null, melodyBus = null, enabled = true;
 
+    function setSession(type) {
+      try { if (navigator.audioSession) navigator.audioSession.type = type; } catch (e) {}
+    }
     function ensure() {
       if (!AC) return null;
       if (!ctx) {
+        setSession('playback');
         ctx = new AC();
         master = ctx.createGain();
         master.gain.value = enabled ? 0.55 : 0;
         var comp = ctx.createDynamicsCompressor();
         master.connect(comp);
         comp.connect(ctx.destination);
+        try {
+          var unlock = ctx.createBufferSource();
+          unlock.buffer = ctx.createBuffer(1, 1, 22050);
+          unlock.connect(ctx.destination);
+          unlock.start(0);
+        } catch (e) {}
       }
-      if (ctx.state === 'suspended') ctx.resume();
+      if (ctx.state !== 'running') ctx.resume();
       return ctx;
     }
     function hz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
@@ -1273,6 +1288,7 @@ h1 .char:hover { translate: 0 -0.14em; }
 
     return {
       ensure: ensure,
+      setSession: setSession,
       get ctx() { return ctx; },
       chime: function () {
         if (!ready()) return;
@@ -1384,6 +1400,8 @@ h1 .char:hover { translate: 0 -0.14em; }
     }
     resize();
     window.addEventListener('resize', resize);
+    var small = W < 600 || !finePointer;
+    if (small) MAX_PARTS = 600;
 
     var ambientPalette = [
       'rgba(255, 182, 206, 0.75)', 'rgba(255, 214, 228, 0.8)', 'rgba(255, 255, 255, 0.85)',
@@ -1427,47 +1445,61 @@ h1 .char:hover { translate: 0 -0.14em; }
       var c = Math.cos(rot), s = Math.sin(rot);
       ctx.setTransform(dpr * c * sx, dpr * s * sx, -dpr * s * sy, dpr * c * sy, dpr * x, dpr * y);
     }
-    function shapeHeart(s) {
-      ctx.beginPath();
-      ctx.moveTo(0, s * 0.35);
-      ctx.bezierCurveTo(-s * 0.6, -s * 0.2, -s * 0.9, s * 0.4, 0, s);
-      ctx.bezierCurveTo(s * 0.9, s * 0.4, s * 0.6, -s * 0.2, 0, s * 0.35);
-      ctx.fill();
+    function shapeHeart(g, s) {
+      g.beginPath();
+      g.moveTo(0, s * 0.35);
+      g.bezierCurveTo(-s * 0.6, -s * 0.2, -s * 0.9, s * 0.4, 0, s);
+      g.bezierCurveTo(s * 0.9, s * 0.4, s * 0.6, -s * 0.2, 0, s * 0.35);
+      g.fill();
     }
-    function shapeSparkle(s) {
-      ctx.beginPath();
-      ctx.moveTo(0, -s);
-      ctx.quadraticCurveTo(s * 0.16, -s * 0.16, s, 0);
-      ctx.quadraticCurveTo(s * 0.16, s * 0.16, 0, s);
-      ctx.quadraticCurveTo(-s * 0.16, s * 0.16, -s, 0);
-      ctx.quadraticCurveTo(-s * 0.16, -s * 0.16, 0, -s);
-      ctx.fill();
+    function shapeSparkle(g, s) {
+      g.beginPath();
+      g.moveTo(0, -s);
+      g.quadraticCurveTo(s * 0.16, -s * 0.16, s, 0);
+      g.quadraticCurveTo(s * 0.16, s * 0.16, 0, s);
+      g.quadraticCurveTo(-s * 0.16, s * 0.16, -s, 0);
+      g.quadraticCurveTo(-s * 0.16, -s * 0.16, 0, -s);
+      g.fill();
     }
-    function shapePetal(s) {
-      ctx.beginPath();
-      ctx.moveTo(0, -s * 0.9);
-      ctx.bezierCurveTo(s * 0.75, -s * 0.5, s * 0.65, s * 0.65, 0, s * 0.9);
-      ctx.bezierCurveTo(-s * 0.65, s * 0.65, -s * 0.75, -s * 0.5, 0, -s * 0.9);
-      ctx.fill();
+    function shapePetal(g, s) {
+      g.beginPath();
+      g.moveTo(0, -s * 0.9);
+      g.bezierCurveTo(s * 0.75, -s * 0.5, s * 0.65, s * 0.65, 0, s * 0.9);
+      g.bezierCurveTo(-s * 0.65, s * 0.65, -s * 0.75, -s * 0.5, 0, -s * 0.9);
+      g.fill();
     }
+
+    // Each shape + colour is drawn once into a small bitmap, then stamped.
+    var SPR = 48, SPR_S = SPR * 0.44, sprites = {};
+    function sprite(type, color) {
+      var key = type + '|' + color;
+      var c = sprites[key];
+      if (c) return c;
+      c = document.createElement('canvas');
+      c.width = c.height = SPR;
+      var g = c.getContext('2d');
+      g.translate(SPR / 2, SPR / 2);
+      g.fillStyle = color;
+      if (type === 'heart') { g.translate(0, -SPR_S * 0.5); shapeHeart(g, SPR_S); }
+      else if (type === 'sparkle') shapeSparkle(g, SPR_S);
+      else if (type === 'petal') shapePetal(g, SPR_S);
+      else { g.beginPath(); g.arc(0, 0, SPR_S, 0, Math.PI * 2); g.fill(); }
+      sprites[key] = c;
+      return c;
+    }
+
     function drawShape(type, x, y, s, rot, color, alpha, flip) {
       if (alpha <= 0) return;
-      ctx.globalAlpha = Math.min(1, alpha);
-      ctx.fillStyle = color;
+      ctx.globalAlpha = alpha > 1 ? 1 : alpha;
       if (type === 'confetti') {
+        ctx.fillStyle = color;
         place(x, y, rot, 1, Math.cos(flip));
         ctx.fillRect(-s * 0.5, -s * 0.28, s, s * 0.56);
         return;
       }
-      if (type === 'dot') {
-        place(x, y, 0, 1, 1);
-        ctx.beginPath(); ctx.arc(0, 0, s, 0, Math.PI * 2); ctx.fill();
-        return;
-      }
-      place(x, y, rot, 1, 1);
-      if (type === 'heart') shapeHeart(s);
-      else if (type === 'sparkle') shapeSparkle(s);
-      else shapePetal(s);
+      var sc = s / SPR_S;
+      place(x, y, type === 'dot' ? 0 : rot, sc, sc);
+      ctx.drawImage(sprite(type, color), -SPR / 2, -SPR / 2);
     }
 
     /* ---- Emitters ---- */
@@ -1493,7 +1525,7 @@ h1 .char:hover { translate: 0 -0.14em; }
     }
 
     function cannon(fromLeft) {
-      var n = W < 600 ? 55 : 85;
+      var n = small ? 38 : 85;
       var base = Math.max(10, H / 52);
       for (var i = 0; i < n; i++) {
         var ang = (fromLeft ? -62 : -118) * Math.PI / 180 + rand(-0.28, 0.28);
@@ -1519,7 +1551,7 @@ h1 .char:hover { translate: 0 -0.14em; }
       });
     }
     function explode(r) {
-      var n = W < 600 ? 54 : 78;
+      var n = small ? 38 : 78;
       var power = rand(3, 4.6);
       for (var i = 0; i < n; i++) {
         var a = (Math.PI * 2 * i) / n + rand(-0.05, 0.05);
@@ -1532,7 +1564,7 @@ h1 .char:hover { translate: 0 -0.14em; }
           alpha: 1, decay: rand(0.011, 0.017)
         });
       }
-      for (var j = 0; j < 10; j++) {
+      for (var j = 0, hj = small ? 5 : 10; j < hj; j++) {
         add({
           type: 'heart', x: r.x, y: r.y,
           vx: rand(-1.6, 1.6), vy: rand(-1.8, 0.6),
@@ -1645,7 +1677,11 @@ h1 .char:hover { translate: 0 -0.14em; }
     }
     function frame(now) {
       tick++;
-      if (lastNow) { var dtf = now - lastNow; if (dtf > 0 && dtf < 250) avgDt = avgDt * 0.95 + dtf * 0.05; }
+      var ts = 1;
+      if (lastNow) {
+        var dtf = now - lastNow;
+        if (dtf > 0 && dtf < 250) { avgDt = avgDt * 0.95 + dtf * 0.05; ts = Math.min(3, dtf / 16.667); }
+      }
       lastNow = now;
       if (!lowQ && tick > 90 && avgDt > 25) degrade();
       for (var h = 0; h < hooks.length; h++) hooks[h]();
@@ -1658,13 +1694,16 @@ h1 .char:hover { translate: 0 -0.14em; }
       // ambient
       for (var i = 0; i < ambient.length; i++) {
         var p = ambient[i];
-        p.y -= p.speedY;
-        p.rot += p.rotSpeed;
-        var bx = p.x + Math.sin(tick * p.swayFreq + p.phase) * p.swayAmp;
+        p.y -= p.speedY * ts;
+        p.rot += p.rotSpeed * ts;
+        p.sw = (p.sw || 0) + p.swayFreq * ts;
+        var bx = p.x + Math.sin(p.sw + p.phase) * p.swayAmp;
         var ddx = bx + p.ox - pointer.x, ddy = p.y - pointer.y;
-        var dist = Math.sqrt(ddx * ddx + ddy * ddy);
-        if (dist < 110 && dist > 0.1) p.ox += (ddx / dist) * (110 - dist) * 0.025;
-        p.ox *= 0.96;
+        if (ddx < 110 && ddx > -110 && ddy < 110 && ddy > -110) {
+          var dist = Math.sqrt(ddx * ddx + ddy * ddy);
+          if (dist < 110 && dist > 0.1) p.ox += (ddx / dist) * (110 - dist) * 0.025 * ts;
+        }
+        p.ox *= ts === 1 ? 0.96 : Math.pow(0.96, ts);
         var fade = p.alpha;
         if (p.y < 80) fade *= Math.max(0, p.y / 80);
         if (p.y > H - 60) fade *= Math.max(0, (H - p.y) / 60);
@@ -1689,7 +1728,7 @@ h1 .char:hover { translate: 0 -0.14em; }
         var rk = rockets[r];
         rk.trail.push([rk.x, rk.y]);
         if (rk.trail.length > 10) rk.trail.shift();
-        rk.x += rk.vx; rk.y += rk.vy; rk.vy += rk.g;
+        rk.x += rk.vx * ts; rk.y += rk.vy * ts; rk.vy += rk.g * ts;
         for (var t = 0; t < rk.trail.length; t++) {
           ctx.globalAlpha = (t / rk.trail.length) * 0.8;
           ctx.fillStyle = rk.colors[1];
@@ -1707,12 +1746,13 @@ h1 .char:hover { translate: 0 -0.14em; }
       ctx.lineCap = 'round';
       for (var k = parts.length - 1; k >= 0; k--) {
         var q = parts[k];
-        q.vx *= q.drag;
-        q.vy = q.vy * q.drag + q.g;
-        if (q.type === 'confetti') { q.vx += Math.sin(tick * 0.06 + q.ph) * 0.04; q.flip += q.vflip; }
-        q.x += q.vx; q.y += q.vy;
-        q.rot += q.vr || 0;
-        q.alpha -= q.decay;
+        var dg = ts === 1 ? q.drag : Math.pow(q.drag, ts);
+        q.vx *= dg;
+        q.vy = q.vy * dg + q.g * ts;
+        if (q.type === 'confetti') { q.vx += Math.sin(tick * 0.06 + q.ph) * 0.04 * ts; q.flip += q.vflip * ts; }
+        q.x += q.vx * ts; q.y += q.vy * ts;
+        q.rot += (q.vr || 0) * ts;
+        q.alpha -= q.decay * ts;
         if (q.alpha <= 0 || q.y > H + 40) { parts.splice(k, 1); continue; }
         if (q.type === 'spark') {
           ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -1737,7 +1777,7 @@ h1 .char:hover { translate: 0 -0.14em; }
       burst: burst, cannon: cannon, fireworkShow: fireworkShow, launch: launch,
       spawnBalloons: spawnBalloons, tryPop: tryPop, setPointer: setPointer,
       onFrame: function (fn) { hooks.push(fn); },
-      get W() { return W; }, get H() { return H; }
+      get W() { return W; }, get H() { return H; }, get small() { return small; }
     };
   })();
 
@@ -1830,8 +1870,8 @@ h1 .char:hover { translate: 0 -0.14em; }
       giftBtn.classList.add('open');
       var r = giftBtn.getBoundingClientRect();
       var cx = r.left + r.width / 2, cy = r.top + r.height * 0.45;
-      FX.burst(cx, cy, { count: 80, power: 10, types: ['confetti', 'sparkle', 'heart', 'confetti'] });
-      FX.burst(cx, cy, { count: 24, power: 4, types: ['sparkle'], colors: ['#fff6d8', '#ffffff', '#f6d38f'] });
+      FX.burst(cx, cy, { count: FX.small ? 50 : 80, power: 10, types: ['confetti', 'sparkle', 'heart', 'confetti'] });
+      FX.burst(cx, cy, { count: FX.small ? 14 : 24, power: 4, types: ['sparkle'], colors: ['#fff6d8', '#ffffff', '#f6d38f'] });
       Sound.pop();
     }, 470);
     setTimeout(function () {
@@ -1903,10 +1943,10 @@ h1 .char:hover { translate: 0 -0.14em; }
       body.classList.remove('flash');
       void body.offsetWidth;
       body.classList.add('flash');
-      FX.burst(tip.x, tip.y, { count: 60, power: 7, types: ['sparkle', 'heart', 'petal'] });
+      FX.burst(tip.x, tip.y, { count: FX.small ? 40 : 60, power: 7, types: ['sparkle', 'heart', 'petal'] });
       if (!reduceMotion) {
         setTimeout(function () { FX.cannon(true); FX.cannon(false); }, 260);
-        FX.fireworkShow(FX.W < 600 ? 5 : 8);
+        FX.fireworkShow(FX.small ? 4 : 8);
       }
       bunnies.forEach(function (b, i) { setTimeout(function () { hop(b, true); }, 350 + i * 150); });
     } else {
@@ -1953,7 +1993,7 @@ h1 .char:hover { translate: 0 -0.14em; }
   var micBtn = $('#mic-btn');
   var micSupported = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia) && window.isSecureContext !== false;
   if (!micSupported) micBtn.hidden = true;
-  var mic = { on: false, stream: null, analyser: null, data: null, hot: 0 };
+  var mic = { on: false, stream: null, src: null, analyser: null, sink: null, data: null, hot: 0, n: 0, base: 0 };
 
   function stopMic() {
     mic.on = false;
@@ -1961,42 +2001,53 @@ h1 .char:hover { translate: 0 -0.14em; }
     micBtn.setAttribute('aria-pressed', 'false');
     stage.style.setProperty('--blow', '0');
     if (mic.stream) mic.stream.getTracks().forEach(function (t) { t.stop(); });
-    mic.stream = null;
+    try { if (mic.src) mic.src.disconnect(); if (mic.sink) mic.sink.disconnect(); } catch (e) {}
+    mic.stream = mic.src = mic.sink = null;
+    Sound.setSession('playback');
   }
   function micLoop() {
     if (!mic.on) return;
+    var ac = Sound.ctx;
+    if (ac && ac.state !== 'running') ac.resume();
     mic.analyser.getByteTimeDomainData(mic.data);
     var sum = 0;
     for (var i = 0; i < mic.data.length; i++) { var v = (mic.data[i] - 128) / 128; sum += v * v; }
     var rms = Math.sqrt(sum / mic.data.length);
-    stage.style.setProperty('--blow', Math.min(1, rms * 5).toFixed(3));
-    if (rms > 0.11) mic.hot++; else mic.hot = Math.max(0, mic.hot - 1);
-    if (mic.hot > 9) {
-      stopMic();
-      if (!blownOut) setWish(true);
-      return;
-    }
+    mic.n++;
+    if (mic.n <= 15) { mic.base += (rms - mic.base) / mic.n; requestAnimationFrame(micLoop); return; }
+    var thr = Math.max(0.045, mic.base * 3 + 0.02);
+    stage.style.setProperty('--blow', Math.max(0, Math.min(1, (rms - mic.base) / (thr * 1.6))).toFixed(3));
+    if (rms > thr) mic.hot++; else mic.hot = Math.max(0, mic.hot - 1);
+    if (mic.hot > 7) { stopMic(); if (!blownOut) setWish(true); return; }
     requestAnimationFrame(micLoop);
   }
   micBtn.addEventListener('click', function () {
     if (mic.on) { stopMic(); return; }
     var ac = Sound.ensure();
     if (!ac) return;
+    Sound.setSession('play-and-record');
     navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
       .then(function (stream) {
+        if (ac.state !== 'running') ac.resume();
         mic.stream = stream;
-        var src = ac.createMediaStreamSource(stream);
+        mic.src = ac.createMediaStreamSource(stream);
         mic.analyser = ac.createAnalyser();
-        mic.analyser.fftSize = 512;
+        mic.analyser.fftSize = 1024;
         mic.data = new Uint8Array(mic.analyser.fftSize);
-        src.connect(mic.analyser);
-        mic.on = true; mic.hot = 0;
+        // Safari only processes audio nodes that lead to an output, so route through a silent gain
+        mic.sink = ac.createGain();
+        mic.sink.gain.value = 0;
+        mic.src.connect(mic.analyser);
+        mic.analyser.connect(mic.sink);
+        mic.sink.connect(ac.destination);
+        mic.on = true; mic.hot = 0; mic.n = 0; mic.base = 0;
         micBtn.classList.add('listening');
         micBtn.setAttribute('aria-pressed', 'true');
         if (blownOut) setWish(false);
         micLoop();
       })
       .catch(function () {
+        Sound.setSession('playback');
         micBtn.classList.remove('denied'); void micBtn.offsetWidth; micBtn.classList.add('denied');
       });
   });
